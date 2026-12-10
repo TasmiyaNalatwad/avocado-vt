@@ -413,6 +413,9 @@ class VM(virt_vm.BaseVM):
             # Same as utils_net.verify_ip_address_ownership(): use safe mode
             # when reading the ARP table through a remote session.
             arp_args = {"safe": True} if session else {}
+            nic = self.virtnet[index]
+            if nic.nettype == "bridge":
+                arp_args["device"] = nic.get("netdst")
             try:
                 ipaddr = utils_net.parse_arp(
                     session=session, timeout=timeout, **arp_args
@@ -425,20 +428,20 @@ class VM(virt_vm.BaseVM):
             if not ipaddr:
                 raise
             LOG.debug("Found IP %s for MAC %s in the ARP table", ipaddr, mac)
-            self.address_cache[mac] = ipaddr
+            self.address_cache.setdefault(mac, ipaddr)
 
         try:
             return super(VM, self)._get_address(index, ip_version, session, timeout)
         except virt_vm.VMAddressVerificationError:
             # Do not leave an unverified address in the cache, otherwise every
             # retry would fail verification without consulting ARP again.
-            self.address_cache.drop(mac)
+            self.address_cache.drop(mac, ipaddr)
             raise
         except aexpect.ShellTimeoutError as err:
             # Same as above for the verification read: drop only the entry
             # added by this attempt and keep the failure retryable.
             LOG.debug("Timed out verifying the ARP entry: %s", err)
-            self.address_cache.drop(mac)
+            self.address_cache.drop(mac, ipaddr)
             raise missing_error
 
     def clone(

@@ -849,8 +849,9 @@ class BaseVM(object):
             raise VMIPAddressMissingError(mac, ip_version)
 
         devs = set([nic.netdst]) if "netdst" in nic else set()
+        bridge = nic.get("netdst") if nic.nettype == "bridge" else None
         if not utils_net.verify_ip_address_ownership(
-            ip_addr, [mac], devs=devs, session=session, timeout=timeout
+            ip_addr, [mac], devs=devs, session=session, timeout=timeout, bridge=bridge
         ):
             nic_params = self.params.object_params(nic.nic_name)
             pci_assignable = nic_params.get("pci_assignable") != "no"
@@ -858,7 +859,7 @@ class BaseVM(object):
             if not (pci_assignable or nic.nettype == "macvtap"):
                 raise VMAddressVerificationError(mac, ip_addr)
 
-            self.address_cache.drop(mac_pattern % mac)
+            self.address_cache.drop(mac_pattern % mac, ip_addr)
 
             # SR-IOV/Macvtap cards may not be in same subnet with the cards
             # used by host by default, so arp checks won't work. Therefore,

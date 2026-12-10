@@ -199,6 +199,18 @@ class LibvirtVMGetAddressTest(unittest.TestCase):
         # The unverified entry added by this attempt must not stay cached.
         self.assertIsNone(self.vm.address_cache[MAC])
 
+    def test_verification_timeout_preserves_new_lease(self):
+        new_ip = "192.0.2.20"
+
+        def timeout(*args, **kwargs):
+            self.vm.address_cache[MAC] = new_ip
+            raise self._timeout_error()
+
+        with mock.patch.object(utils_net, "verify_ip_address_ownership", timeout):
+            with self.assertRaises(virt_vm.VMIPAddressMissingError):
+                self.vm.get_address(session=FakeSession([ARP_WITH_MAC]))
+        self.assertEqual(self.vm.address_cache[MAC], new_ip)
+
     def test_remote_arp_timeout_is_retried(self):
         session = FakeSession([self._timeout_error(), ARP_WITH_MAC])
 
@@ -210,6 +222,52 @@ class LibvirtVMGetAddressTest(unittest.TestCase):
         self.assertEqual(ipaddr, IP)
         # first read timed out; the retry read the table and verified it
         self.assertGreaterEqual(len(session.arp_calls()), 2)
+
+    def test_setdefault_keeps_existing_value(self):
+        self.vm.address_cache[MAC] = IP
+        result = self.vm.address_cache.setdefault(MAC, "192.0.2.99")
+        self.assertEqual(result, IP)
+        self.assertEqual(self.vm.address_cache[MAC], IP)
+
+    def test_setdefault_fills_missing_entry(self):
+        result = self.vm.address_cache.setdefault(MAC, IP)
+        self.assertEqual(result, IP)
+        self.assertEqual(self.vm.address_cache[MAC], IP)
+
+    def test_drop_with_wrong_expected_ip_is_noop(self):
+        self.vm.address_cache[MAC] = "192.0.2.20"
+        self.vm.address_cache.drop(MAC, "192.0.2.10")
+        self.assertEqual(self.vm.address_cache[MAC], "192.0.2.20")
+
+    def test_drop_with_correct_expected_ip_removes_entry(self):
+        self.vm.address_cache[MAC] = IP
+        self.vm.address_cache.drop(MAC, IP)
+        self.assertIsNone(self.vm.address_cache[MAC])
+
+    def test_sniffer_lease_during_arp_read_is_not_overwritten(self):
+        newer_ip = "192.0.2.30"
+        original_parse_arp = utils_net.parse_arp
+
+        def parse_arp_with_race(*args, **kwargs):
+            self.vm.address_cache[MAC] = newer_ip
+            return original_parse_arp(*args, **kwargs)
+
+        session = FakeSession([ARP_WITH_MAC])
+        with mock.patch.object(utils_net, "parse_arp", side_effect=parse_arp_with_race):
+            with self.assertRaises(virt_vm.VMAddressVerificationError):
+                self.vm._get_address(session=session, timeout=5)
+        # setdefault must not have overwritten the sniffer's newer_ip with IP
+        self.assertEqual(self.vm.address_cache[MAC], newer_ip)
+
+    def test_bridge_device_filters_arp_entries(self):
+        arp_wrong_bridge = (
+            ARP_HEADER
+            + "%s    0x1         0x2         %s     *        virbr1\n" % (IP, MAC)
+        )
+        session = FakeSession([arp_wrong_bridge])
+        with self.assertRaises(virt_vm.VMIPAddressMissingError):
+            self.vm._get_address(session=session, timeout=5)
+        self.assertIsNone(self.vm.address_cache[MAC])
 
 
 if __name__ == "__main__":
